@@ -324,12 +324,27 @@ def init():
     meta_set(c,'schema3','1')
     c.commit();c.close()
 def lic_path(): return os.path.join(os.path.dirname(DBP),'license.key')
+_LIC_CLIENT=(None,None)
+_LIC_CLIENT_LOCK=threading.Lock()
+def online_licensing():
+    global _LIC_CLIENT
+    url=os.environ.get('LS_ACTIVATION_URL','').strip()
+    if not url and os.environ.get('LS_LICENSE')!='online': return None
+    cfg=(url,os.environ.get('LS_SESSION_PUBLIC_KEY','').strip(),lic_path())
+    with _LIC_CLIENT_LOCK:
+        if _LIC_CLIENT[0]!=cfg: _LIC_CLIENT=(cfg,lic.ActivationClient(*cfg))
+        return _LIC_CLIENT[1]
 def lic_status():
-    if os.environ.get('LS_LICENSE')=='off' and not FROZEN: return {'ok':True,'name':'نسخة تطوير','expires':None,'days_left':None,'reason':'','machine_id':lic.machine_id(),'dev':True}
-    try: key=open(lic_path(),encoding='utf-8').read()
-    except OSError: key=''
-    st=lic.check_key(key) if key.strip() else {'ok':False,'reason':'البرنامج محتاج تفعيل','name':'','expires':None,'days_left':None}
-    st['machine_id']=lic.machine_id();return st
+    mid=lic.machine_id();client=online_licensing()
+    if client:
+        try: st=client.status(mid)
+        except OSError: st=lic.bad('مش قادرين نحفظ حالة التفعيل على الجهاز. اتأكد من صلاحيات مجلد البيانات.',503)
+    elif os.environ.get('LS_LICENSE')=='off' and not FROZEN:
+        st=dict(lic.good('نسخة تطوير',None,datetime.date.today()),dev=True)
+    else:
+        key=lic.normalize_key(lic.read_small(lic_path()))
+        st=lic.check_key(key,mid) if key else lic.bad(lic.NEEDS_KEY)
+    return dict(st,machine_id=mid)
 def lan_ip():
     try:
         s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.connect(('8.8.8.8',80));ip=s.getsockname()[0];s.close();return ip
@@ -459,11 +474,20 @@ class H(BaseHTTPRequestHandler):
         if e=='license':
             if m=='GET': return s.out(200,lic_status())
             if m=='POST':
-                ks=('lic:'+s.ip(),);throttle(*ks);key=''.join(str(b.get('key','')).split());st=lic.check_key(key)
-                if not st['ok']: failed(*ks);raise ApiErr(400,st['reason'])
-                os.makedirs(os.path.dirname(lic_path()),exist_ok=True);open(lic_path(),'w',encoding='utf-8').write(key);return s.out(200,lic_status())
+                ks=('lic:'+s.client_address[0],);throttle(*ks);key=lic.normalize_key(b.get('key'));mid=lic.machine_id()
+                client=online_licensing()
+                try:
+                    st=client.activate(key,mid) if client else lic.check_key(key,mid)
+                    if st['ok'] and not client: lic.atomic_write(lic_path(),key)
+                except OSError:
+                    raise ApiErr(503,'مش قادرين نحفظ حالة التفعيل على الجهاز. اتأكد من صلاحيات مجلد البيانات.')
+                if not st['ok']:
+                    if st['code']==400: failed(*ks)
+                    raise ApiErr(st['code'],st['reason'])
+                return s.out(200,dict(st,machine_id=mid))
             raise ApiErr(405,'غير مسموح')
-        if not lic_status()['ok']: raise ApiErr(402,'البرنامج محتاج تفعيل')
+        st=lic_status()
+        if not st['ok']: raise ApiErr(402,st['reason'])
         if e=='login' and m=='POST':
             em=str(b.get('email','')).lower();ks=('e:'+em,'ip:'+s.ip());throttle(*ks)
             u=c.execute('select * from users where email=?',(em,)).fetchone()

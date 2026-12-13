@@ -13,6 +13,9 @@ __pycache__/
 tools/private.key
 tools/issued.csv
 license.key
+license-session.json
+.env
+.env.*
 backups/
 # إضافات
 *.log
