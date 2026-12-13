@@ -1,0 +1,34 @@
+# بيانات وبروفايلات محلية (فيها حسابات وجلسات)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db.bak-*
+# ملفات البناء
+build/
+dist/
+__pycache__/
+*.pyc
+# ترخيص (سري)
+tools/private.key
+tools/issued.csv
+license.key
+backups/
+# إضافات
+*.log
+*.bak
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+.venv/
+venv/
+env/
+.pytest_cache/
+*.egg-info/
+.idea/
+.vscode/
+# مخرجات البناء والتسطيب
+LoaderStore-Setup.exe
+*.spec.bak
