@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Loader Store - web server (Python stdlib only) + SQLite. Run: python server.py"""
-import json,sqlite3,hashlib,secrets,os,re,sys,math,datetime,mimetypes,shutil,socket,time,threading,string
+import json,sqlite3,hashlib,secrets,os,re,sys,math,datetime,mimetypes,shutil,socket,time,threading,string,pathlib
 import licensing as lic
 from urllib.parse import urlparse,parse_qs
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
@@ -293,7 +293,7 @@ def init():
     c.executescript("create trigger if not exists trg_stock_nonneg before update of q on products when new.q<0 begin select raise(abort,'negative stock'); end;")
     if not c.execute('select 1 from users').fetchone():
         for n,e,r in (('مدير النظام','admin@loader.com','مدير'),('سارة - موظفة','staff@loader.com','موظف مبيعات')):
-            c.execute('insert into users(name,email,pass,role) values(?,?,?,?)',(n,e,hp('123456'),r))
+            c.execute('insert into users(name,email,pass,role,must_change) values(?,?,?,?,1)',(n,e,hp('123456'),r))
         for r in [('FL-1001','فلتر زيت المحرك','فلاتر',12,5,300,450),('HY-2002','سلك هيدروليك','هيدروليك',5,5,220,320),('TR-3003','تيل فرامل','فرامل',9,10,520,680),('AC-4004','مبرد زيت','تبريد',15,10,180,250),('BK-5005','بلف هيدروليك','هيدروليك',6,5,620,750),('BK-6006','جلبة جاروف','جاروف',20,5,120,180),('ENG-7007','طقم شنبر محرك','محركات',4,2,1500,2200),('PUMP-8008','طلمبة هيدروليك كات','هيدروليك',2,3,4500,6800),('RAD-9009','رادياتير مياه كبير','تبريد',3,2,2800,3900),('PIN-1010','بنز طلمبة هيدروليك','هيدروليك',15,5,450,700)]:
             c.execute('insert into products(code,n,c,q,"min",cost,price) values(?,?,?,?,?,?,?)',r)
         for r in [('شركة التوريدات العامة','01012345678','القاهرة - مدينة نصر','جودة عالية'),('مؤسسة قطع الغيار','01098765432','الجيزة - حدائق الأهرام','أسعار مناسبة'),('شركة المعدات الثقيلة','01122334455','السويس','مواعيد ممتازة')]:
@@ -302,6 +302,12 @@ def init():
             c.execute('insert into customers(name,phone,bal) values(?,?,?)',r)
         c.execute("insert into purchases(no,sup,date,total,st) values('PO-101','شركة التوريدات العامة','2026-10-09',21000,'تم الاستلام')")
         c.execute("insert into expenses(item,cat,amt,date) values('إيجار المحل','ثابتة',6000,'2026-10-01')")
+    if not meta_get(c,'pw_migrated'):   # ترحيل مرة واحدة: أي حساب لسه على 123456 يطلب تغيير كلمة المرور
+        for u in c.execute('select id,pass from users where coalesce(must_change,0)=0').fetchall():
+            try:
+                if chk('123456',u['pass'] or ''): c.execute('update users set must_change=1 where id=?',(u['id'],))
+            except Exception: pass
+        meta_set(c,'pw_migrated','1')
     c.execute("insert or ignore into categories(name) select distinct c from products where c is not null and trim(c)<>''")
     if legacy and not meta_get(c,'compat_migrated'):
         for pid,br,md,yrs in legacy:
@@ -324,8 +330,28 @@ def init():
     meta_set(c,'schema3','1')
     c.commit();c.close()
 def lic_path(): return os.path.join(os.path.dirname(DBP),'license.key')
+def lic_state_path(): return os.path.join(os.path.dirname(DBP),'license.state')
+def admin_needs_password_setup():
+    """True while the admin account still uses the default password or must change it (بيمنع نشر البرنامج أونلاين)."""
+    if not os.path.exists(DBP): return True
+    try:
+        try: c=sqlite3.connect(pathlib.Path(os.path.abspath(DBP)).as_uri()+'?mode=ro',uri=True,timeout=5)
+        except Exception: c=sqlite3.connect(DBP,timeout=5)   # قراءة عادية لو القراءة-فقط مش متاحة
+        try:
+            try: rows=c.execute("select pass,must_change from users where role='مدير'").fetchall()
+            except sqlite3.OperationalError: rows=[(r[0],0) for r in c.execute("select pass from users where role='مدير'").fetchall()]
+        finally: c.close()
+    except Exception: return True
+    if not rows: return True
+    for pw,mc in rows:
+        if mc: return True
+        try:
+            if chk('123456',pw or ''): return True
+        except Exception: return True
+    return False
 def lic_status():
     if os.environ.get('LS_LICENSE')=='off' and not FROZEN: return {'ok':True,'name':'نسخة تطوير','expires':None,'days_left':None,'reason':'','machine_id':lic.machine_id(),'dev':True}
+    lic.STATE_PATH=lic_state_path()
     try: key=open(lic_path(),encoding='utf-8').read()
     except OSError: key=''
     st=lic.check_key(key) if key.strip() else {'ok':False,'reason':'البرنامج محتاج تفعيل','name':'','expires':None,'days_left':None}
@@ -459,7 +485,7 @@ class H(BaseHTTPRequestHandler):
         if e=='license':
             if m=='GET': return s.out(200,lic_status())
             if m=='POST':
-                ks=('lic:'+s.ip(),);throttle(*ks);key=''.join(str(b.get('key','')).split());st=lic.check_key(key)
+                ks=('lic:'+s.ip(),);throttle(*ks);key=''.join(str(b.get('key','')).split());lic.STATE_PATH=lic_state_path();st=lic.check_key(key)
                 if not st['ok']: failed(*ks);raise ApiErr(400,st['reason'])
                 os.makedirs(os.path.dirname(lic_path()),exist_ok=True);open(lic_path(),'w',encoding='utf-8').write(key);return s.out(200,lic_status())
             raise ApiErr(405,'غير مسموح')
@@ -491,6 +517,8 @@ class H(BaseHTTPRequestHandler):
         if e=='logout':
             c.execute('delete from sessions where uid=?',(u['id'],)) if u else 0;c.commit();return s.out(200,{'ok':True},'sid=; Max-Age=0; Path=/')
         if not u: raise ApiErr(401,'سجّل الدخول أولًا')
+        if (u['must_change'] or 0) and e!='me' and not (e=='password' and m=='POST'):
+            raise ApiErr(403,'لازم تغيّر كلمة المرور الافتراضية الأول (اضغط على اسمك فوق ← تغيير كلمة المرور)')
         mgr=u['role']=='مدير'
         if e=='me': return s.out(200,{'id':u['id'],'name':u['name'],'email':u['email'],'role':u['role']})
         if e=='password' and m=='POST':
@@ -698,6 +726,12 @@ class H(BaseHTTPRequestHandler):
         log_act(c,u,'create','invoices',i,summary=f'سجّل فاتورة بيع {no} بقيمة {fv(total)} ج.م',undone=1)
         c.commit();s.out(201,{'id':i,'no':no,'total':total})
 if __name__=='__main__':
+    if '--check-publish' in sys.argv[1:]:
+        if admin_needs_password_setup():
+            print('لازم تحدد كلمة مرور للمدير الأول، قبل ما تفتح البرنامج على الإنترنت.')
+            print('افتح البرنامج محليًا (run.bat)، سجّل دخول كمدير، وغيّر كلمة المرور من اسمك اللي فوق، وبعدين شغّل run-global-server.bat تاني.')
+            sys.exit(1)
+        sys.exit(0)
     init();start_backups();port=int(os.environ.get('PORT',8000));host=os.environ.get('LS_HOST','0.0.0.0')
     print(f'Loader Store running on http://{lan_ip() if host=="0.0.0.0" else host}:{port} (Ctrl+C to stop)')
     ThreadingHTTPServer((host,port),H).serve_forever()

@@ -13,6 +13,7 @@ __pycache__/
 tools/private.key
 tools/issued.csv
 license.key
+license.state
 backups/
 # إضافات
 *.log

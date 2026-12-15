@@ -45,9 +45,48 @@ class TestServerEnforcement(unittest.TestCase):
         s,d=self.call('POST','/api/license',{'key':lic.make_key(SK,'صاحبي',MID,'2099-01-01')});self.assertEqual((s,d['ok'],d['name']),(200,True,'صاحبي'))
         self.assertEqual(self.call('POST','/api/login',{'email':'admin@loader.com','pass':'123456','role':'manager'})[0],200)
         self.assertTrue(os.path.exists(server.lic_path()))
+        self.assertTrue(os.path.exists(server.lic_state_path()))   # بيتسجل أكبر تاريخ شافه البرنامج
     def test_dev_bypass_is_ignored_in_frozen_exe(self):
         os.environ['LS_LICENSE']='off';old=server.FROZEN;server.FROZEN=True
         try:
             os.remove(server.lic_path()) if os.path.exists(server.lic_path()) else None;self.assertFalse(server.lic_status()['ok'])
         finally: server.FROZEN=old;os.environ['LS_LICENSE']='on'
+class TestClockRollback(unittest.TestCase):
+    """رجوع تاريخ الجهاز لورا مبيرجّعش ترخيص منتهي."""
+    def setUp(self):
+        self.old=(lic.PUBKEY,lic.STATE_PATH);self.old_cache=dict(lic._CACHE);self.old_seen=dict(lic._SEEN)
+        lic.PUBKEY=PK;lic._CACHE.clear();lic._SEEN.clear()
+        self.tmp=tempfile.mkdtemp();lic.STATE_PATH=os.path.join(self.tmp,'license.state')
+    def tearDown(self):
+        lic.PUBKEY,lic.STATE_PATH=self.old
+        lic._CACHE.clear();lic._CACHE.update(self.old_cache)
+        lic._SEEN.clear();lic._SEEN.update(self.old_seen)
+        shutil.rmtree(self.tmp,ignore_errors=True)
+    def seen(self):
+        with open(lic.STATE_PATH,encoding='utf-8') as f: return f.read().strip()
+    def test_state_file_created_and_keeps_latest_date(self):
+        k=lic.make_key(SK,'x',MID,'2026-12-20')
+        self.assertFalse(os.path.exists(lic.STATE_PATH))
+        self.assertTrue(lic.check_key(k,MID,datetime.date(2026,12,15))['ok']);self.assertEqual(self.seen(),'2026-12-15')
+        self.assertTrue(lic.check_key(k,MID,datetime.date(2026,12,18))['ok']);self.assertEqual(self.seen(),'2026-12-18')
+        self.assertTrue(lic.check_key(k,MID,datetime.date(2026,12,17))['ok']);self.assertEqual(self.seen(),'2026-12-18')
+    def test_clock_back_does_not_revive_expired_licence(self):
+        k=lic.make_key(SK,'x',MID,'2026-12-20')
+        self.assertTrue(lic.check_key(k,MID,datetime.date(2026,12,15))['ok'])
+        self.assertFalse(lic.check_key(k,MID,datetime.date(2026,12,25))['ok'])
+        r=lic.check_key(k,MID,datetime.date(2026,12,16));self.assertFalse(r['ok']);self.assertIn('انتهى',r['reason'])
+        self.assertEqual(self.seen(),'2026-12-25')
+    def test_without_state_file_behaves_as_before(self):
+        k=lic.make_key(SK,'x',MID,'2026-12-20')
+        self.assertTrue(lic.check_key(k,MID,datetime.date(2026,12,16))['ok'])
+        self.assertTrue(os.path.exists(lic.STATE_PATH))
+    def test_licence_without_expiry_survives_rollback(self):
+        k=lic.make_key(SK,'x',MID)
+        self.assertTrue(lic.check_key(k,MID,datetime.date(2026,12,25))['ok'])
+        self.assertTrue(lic.check_key(k,MID,datetime.date(2026,12,1))['ok'])
+    def test_no_tracking_when_not_configured(self):
+        lic.STATE_PATH=None
+        k=lic.make_key(SK,'x',MID,'2026-12-20')
+        self.assertTrue(lic.check_key(k,MID,datetime.date(2026,12,15))['ok'])
+        self.assertFalse(lic.check_key(k,MID,datetime.date(2026,12,21))['ok'])
 if __name__=='__main__': unittest.main()

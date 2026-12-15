@@ -18,19 +18,21 @@ class Client:
     def login(s,email,pw,role,**kw): return s.call('POST','/api/login',dict(email=email,**{'pass':pw},role=role,**kw))
 class Base(unittest.TestCase):
     DEMO='0'
+    PW='Test#Pass1'   # الحسابات التجريبية بقت إلزامي تغيّر كلمة مرورها أول تشغيل، فالاختبارات بتبدأ بعد الخطوة دي
     @classmethod
     def setUpClass(cls):
         cls.tmp=tempfile.mkdtemp();server.DBP=os.path.join(cls.tmp,'loader.db');os.environ['LS_DEMO']=cls.DEMO
         server.FAILS.clear();server.init()
+        db=sqlite3.connect(server.DBP);db.execute('update users set pass=?,must_change=0',(server.hp(cls.PW),));db.commit();db.close()
         cls.httpd=server.ThreadingHTTPServer(('127.0.0.1',0),server.H);cls.port=cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever,daemon=True).start()
     @classmethod
     def tearDownClass(cls): cls.httpd.shutdown();shutil.rmtree(cls.tmp,ignore_errors=True)
     def setUp(self): server.FAILS.clear()
     def admin(self):
-        c=Client(self.port);s,d=c.login('admin@loader.com','123456','manager');self.assertEqual(s,200,d);return c
+        c=Client(self.port);s,d=c.login('admin@loader.com',self.PW,'manager');self.assertEqual(s,200,d);return c
     def staff(self):
-        c=Client(self.port);s,d=c.login('staff@loader.com','123456','employee');self.assertEqual(s,200,d);return c
+        c=Client(self.port);s,d=c.login('staff@loader.com',self.PW,'employee');self.assertEqual(s,200,d);return c
     def db(self): return sqlite3.connect(server.DBP)
     def product(self,c,name,code,q=10,cost=50,price=80,**kw):
         s,d=c.call('POST','/api/products',dict(code=code,n=name,c='فلاتر',q=q,min=1,cost=cost,price=price,**kw));self.assertEqual(s,200,d);return d['id']
@@ -44,24 +46,24 @@ class TestBarcode(unittest.TestCase):
         self.assertTrue(server.bc_ok('AB-123'));self.assertFalse(server.bc_ok('عربي'));self.assertFalse(server.bc_ok('a b'));self.assertFalse(server.bc_ok('x'*41))
 class TestAuth(Base):
     def test_login_and_weak_flag(self):
-        c=Client(self.port);s,d=c.login('admin@loader.com','123456','manager');self.assertEqual((s,d['weak']),(200,True))
+        c=Client(self.port);s,d=c.login('admin@loader.com',self.PW,'manager');self.assertEqual((s,d['weak']),(200,False))
     def test_wrong_role_and_password(self):
         self.assertEqual(Client(self.port).login('admin@loader.com','bad','manager')[0],401)
-        self.assertEqual(Client(self.port).login('admin@loader.com','123456','employee')[0],403)
+        self.assertEqual(Client(self.port).login('admin@loader.com',self.PW,'employee')[0],403)
     def test_lockout_after_5_failures(self):
         c=Client(self.port)
         for _ in range(5): c.login('lock@x.com','bad','manager')
         self.assertEqual(c.login('lock@x.com','bad','manager')[0],429)
     def test_secure_cookie_and_remember(self):
-        c=Client(self.port);c.login('staff@loader.com','123456','employee',remember=True,)
+        c=Client(self.port);c.login('staff@loader.com',self.PW,'employee',remember=True,)
         self.assertIn('Max-Age=2592000',c.last_cookie)
-        c2=Client(self.port);c2.call('POST','/api/login',dict(email='staff@loader.com',**{'pass':'123456'},role='employee'),hd={'X-Forwarded-Proto':'https'});self.assertIn('Secure',c2.last_cookie);self.assertIn('Max-Age=28800',c2.last_cookie)
+        c2=Client(self.port);c2.call('POST','/api/login',dict(email='staff@loader.com',**{'pass':self.PW},role='employee'),hd={'X-Forwarded-Proto':'https'});self.assertIn('Secure',c2.last_cookie);self.assertIn('Max-Age=28800',c2.last_cookie)
     def test_session_expiry(self):
         c=self.staff();self.assertEqual(c.call('GET','/api/products')[0],200)
         db=self.db();db.execute('update sessions set ts=ts-?',(9*3600,));db.commit();db.close()
         self.assertEqual(c.call('GET','/api/products')[0],401)
     def test_remembered_session_survives_8h(self):
-        c=Client(self.port);c.login('staff@loader.com','123456','employee',remember=True)
+        c=Client(self.port);c.login('staff@loader.com',self.PW,'employee',remember=True)
         db=self.db();db.execute('update sessions set ts=ts-?',(9*3600,));db.commit();db.close()
         self.assertEqual(c.call('GET','/api/products')[0],200)
     def test_employee_cannot_see_cost_or_manager_pages(self):
@@ -209,4 +211,77 @@ class TestDemo(Base):
     def test_activity_log_records_new_events(self):
         a=self.admin();pid=a.call('GET','/api/products')[1][0]['id'];a.call('POST','/api/purchases',dict(sup='م',items=[{'product_id':pid,'q':1,'cost':1}],receive=True))
         self.assertTrue(any('فاتورة شراء' in x['summary'] for x in a.call('GET','/api/activity')[1]))
+class TestFirstRunPassword(unittest.TestCase):
+    """الحسابات التجريبية مش بتشتغل غير بعد تغيير كلمة المرور الافتراضية."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp=tempfile.mkdtemp();cls.old_db=server.DBP;cls.old_demo=os.environ.get('LS_DEMO')
+        server.DBP=os.path.join(cls.tmp,'loader.db');os.environ['LS_DEMO']='0'
+        cls.httpd=server.ThreadingHTTPServer(('127.0.0.1',0),server.H);cls.port=cls.httpd.server_address[1]
+        threading.Thread(target=cls.httpd.serve_forever,daemon=True).start()
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown();server.DBP=cls.old_db
+        if cls.old_demo is None: os.environ.pop('LS_DEMO',None)
+        else: os.environ['LS_DEMO']=cls.old_demo
+        shutil.rmtree(cls.tmp,ignore_errors=True)
+    def setUp(self):
+        server.FAILS.clear()
+        for f in ('loader.db','loader.db-wal','loader.db-shm'):
+            try: os.remove(os.path.join(self.tmp,f))
+            except OSError: pass
+        server.init()
+    def test_seeded_accounts_must_change(self):
+        db=sqlite3.connect(server.DBP);rows=dict(db.execute('select email,must_change from users').fetchall());db.close()
+        self.assertEqual(rows,{'admin@loader.com':1,'staff@loader.com':1})
+    def test_api_blocked_until_password_changed(self):
+        c=Client(self.port);s,d=c.login('admin@loader.com','123456','manager');self.assertEqual((s,d['weak']),(200,True))
+        self.assertEqual(c.call('GET','/api/me')[0],200)   # الاسم يظهر عادي عشان يعرف يفتح تغيير كلمة المرور
+        s,d=c.call('GET','/api/products');self.assertEqual(s,403);self.assertIn('كلمة المرور',d['error'])
+        self.assertEqual(c.call('POST','/api/products',dict(code='X1',n='x',c='فلاتر',q=1,min=1,cost=1,price=2))[0],403)
+        self.assertEqual(c.call('POST','/api/password',{'old':'123456','new':'123456'})[0],400)
+        self.assertEqual(c.call('POST','/api/password',{'old':'wrong','new':'Admin#Pass1'})[0],400)
+        self.assertEqual(c.call('POST','/api/password',{'old':'123456','new':'Admin#Pass1'})[0],200)
+        self.assertEqual(c.call('GET','/api/products')[0],200)   # بعد التغيير بقى شغال
+        c2=Client(self.port);s,d=c2.login('admin@loader.com','Admin#Pass1','manager');self.assertEqual((s,d['weak']),(200,False))
+    def test_logout_works_before_changing(self):
+        c=Client(self.port);c.login('staff@loader.com','123456','employee')
+        self.assertEqual(c.call('POST','/api/logout')[0],200)
+        self.assertEqual(c.call('GET','/api/products')[0],401)
+    def test_existing_install_on_default_password_is_flagged_on_start(self):
+        db=sqlite3.connect(server.DBP);db.execute("update users set pass=?,must_change=0 where email='staff@loader.com'",(server.hp('123456'),))
+        db.execute("delete from meta where k='pw_migrated'");db.commit();db.close()   # قاعدة قديمة من قبل التحديث
+        server.init()   # الترحيل بيلاحظ إن الباسورد لسه افتراضي
+        db=sqlite3.connect(server.DBP);mc=db.execute("select must_change from users where email='staff@loader.com'").fetchone()[0];db.close()
+        self.assertEqual(mc,1)
+class TestPublishGuard(unittest.TestCase):
+    """run-global-server.bat مش بيفتح لينك عام طول ما كلمة مرور المدير لسه افتراضية."""
+    def test_guard_follows_admin_password(self):
+        tmp=tempfile.mkdtemp();old=server.DBP;old_demo=os.environ.get('LS_DEMO')
+        try:
+            server.DBP=os.path.join(tmp,'loader.db');os.environ['LS_DEMO']='0'
+            self.assertTrue(server.admin_needs_password_setup())   # لسه مفيش قاعدة بيانات
+            server.init()
+            self.assertTrue(server.admin_needs_password_setup())   # الباسورد الافتراضي
+            db=sqlite3.connect(server.DBP);db.execute("update users set pass=?,must_change=0 where email='admin@loader.com'",(server.hp('Admin#Pass1'),));db.commit();db.close()
+            self.assertFalse(server.admin_needs_password_setup())
+            db=sqlite3.connect(server.DBP);db.execute("update users set must_change=1 where email='admin@loader.com'");db.commit();db.close()
+            self.assertTrue(server.admin_needs_password_setup())
+        finally:
+            server.DBP=old
+            if old_demo is None: os.environ.pop('LS_DEMO',None)
+            else: os.environ['LS_DEMO']=old_demo
+            shutil.rmtree(tmp,ignore_errors=True)
+    def test_works_on_a_database_from_before_the_must_change_column(self):
+        tmp=tempfile.mkdtemp();old=server.DBP
+        try:
+            server.DBP=os.path.join(tmp,'loader.db')
+            db=sqlite3.connect(server.DBP)
+            db.execute('create table users(id integer primary key autoincrement,name text,email text unique,phone text,pass text,role text,st text default \'\')')
+            db.execute("insert into users(name,email,pass,role) values('a','admin@loader.com',?,'مدير')",(server.hp('123456'),));db.commit();db.close()
+            self.assertTrue(server.admin_needs_password_setup())
+            db=sqlite3.connect(server.DBP);db.execute('update users set pass=?',(server.hp('Admin#Pass1'),));db.commit();db.close()
+            self.assertFalse(server.admin_needs_password_setup())
+        finally:
+            server.DBP=old;shutil.rmtree(tmp,ignore_errors=True)
 if __name__=='__main__': unittest.main()

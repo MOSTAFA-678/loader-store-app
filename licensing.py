@@ -54,10 +54,37 @@ _unb64=lambda s:base64.urlsafe_b64decode(s+'='*(-len(s)%4))
 def make_key(sk,name,mid,expiry='0'):
     p=json.dumps({'v':1,'n':name,'m':mid,'e':expiry},ensure_ascii=False,separators=(',',':')).encode();return 'LS1.'+_b64(p)+'.'+_b64(sign(p,sk))
 _CACHE={}
+# حماية من رجوع تاريخ الجهاز: الملف ده بيسجّل أكبر تاريخ شافه البرنامج.
+# البرنامج بيحدده (جنب ملف الترخيص)؛ لو None يبقى الحماية مقفولة.
+STATE_PATH=None
+_SEEN={}
+def _seen(path):
+    if path in _SEEN: return _SEEN[path]
+    d=None
+    try:
+        with open(path,encoding='utf-8') as f: v=f.read().strip()
+        d=datetime.date.fromisoformat(v) if v else None
+    except (OSError,ValueError): d=None
+    _SEEN[path]=d;return d
+def _seen_save(path,d):
+    try:
+        os.makedirs(os.path.dirname(path) or '.',exist_ok=True)
+        with open(path,'w',encoding='utf-8') as f: f.write(d.isoformat())
+        _SEEN[path]=d
+    except OSError: pass
+def highest_seen(today):
+    """أكبر تاريخ شافه البرنامج على الجهاز ده (وبيسجّل النهارده لو أحدث)."""
+    if not STATE_PATH: return today
+    seen=_seen(STATE_PATH)
+    if seen is None or today>seen: _seen_save(STATE_PATH,today);return today
+    return seen
 def check_key(key,mid=None,today=None):
-    key=''.join(str(key or '').split());mid=mid or machine_id();today=today or datetime.date.today();ck=(key,mid,today,PUBKEY)
+    key=''.join(str(key or '').split());mid=mid or machine_id();today=today or datetime.date.today()
+    seen=highest_seen(today);ck=(key,mid,seen,PUBKEY,STATE_PATH)
     if ck in _CACHE: return dict(_CACHE[ck])
-    r=_check(key,mid,today);_CACHE[ck]=r;return dict(r)
+    r=_check(key,mid,seen)
+    if not r['ok'] and seen>today and 'انتهى' in r['reason']: r['reason']+=' (تاريخ الجهاز رجع لورا)'
+    _CACHE[ck]=r;return dict(r)
 def _check(key,mid,today):
     bad=lambda why:{'ok':False,'reason':why,'name':'','expires':None,'days_left':None}
     try:
